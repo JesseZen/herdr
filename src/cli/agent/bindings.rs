@@ -225,6 +225,7 @@ cli_projection! {
 }
 
 pub(crate) enum Operation {
+    ResumeCommand,
     List,
     Get(AgentTarget),
     Focus(AgentTarget),
@@ -246,6 +247,7 @@ pub(crate) fn command() -> Command {
     Command::new("agent")
         .about("Control and inspect agent panes")
         .subcommand_required(true)
+        .subcommand(leaf("resume-command", Vec::new(), "Plan native recovery from a saved JSON reference on stdin (no server)"))
         .subcommand(leaf("list", Vec::new(), "List agents"))
         .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
@@ -277,6 +279,7 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         return Err(ParseError::Usage("missing agent command".into()));
     };
     Ok(match name {
+        "resume-command" => Operation::ResumeCommand,
         "list" => Operation::List,
         "get" => Operation::Get(TargetProjection::from_matches(matches)?),
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),

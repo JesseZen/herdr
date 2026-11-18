@@ -12,6 +12,16 @@ pub(crate) use attach::*;
 pub(crate) use host::run_remote_client_bridge;
 pub(crate) use saved::*;
 
+// A path, never a shell command. Explicit targets must not fall back to PATH.
+pub(crate) fn validate_remote_executable(path: &str) -> Result<(), String> {
+    if !path.starts_with('/') || path.len() > 4096 || path.chars().any(char::is_control) {
+        return Err(
+            "remote executable must be an absolute POSIX path without control characters".into(),
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn run_remote_api_bridge(args: &[String]) -> std::io::Result<()> {
     match args {
         [] => {

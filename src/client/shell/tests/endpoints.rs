@@ -9,6 +9,7 @@ use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 
 fn remote_profile() -> SavedSshEndpoint {
     SavedSshEndpoint {
+        remote_executable: None,
         id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         label: "Build".into(),
         target: "dev@build.example".into(),

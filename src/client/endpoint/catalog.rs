@@ -22,6 +22,8 @@ pub(crate) struct SavedSshEndpoint {
     pub(crate) label: String,
     pub(crate) target: String,
     pub(crate) session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) remote_executable: Option<String>,
     pub(crate) enabled: bool,
 }
 
@@ -36,6 +38,7 @@ impl SavedSshEndpoint {
             label: label.into(),
             target: target.into(),
             session: session.into(),
+            remote_executable: None,
             enabled: true,
         };
         profile.validate()?;
@@ -67,6 +70,9 @@ impl SavedSshEndpoint {
             return Err("SSH target must not contain a password".into());
         }
         crate::session::validate_name(&self.session)?;
+        if let Some(path) = &self.remote_executable {
+            crate::remote::validate_remote_executable(path)?;
+        }
         Ok(())
     }
 }
@@ -393,6 +399,25 @@ mod tests {
                 std::process::id()
             ))
             .join("endpoints.json")
+    }
+
+    #[test]
+    fn explicit_executable_roundtrips_and_old_profiles_default_to_discovery() {
+        let mut profile = SavedSshEndpoint::new("Build", "host", "agent-harbor").unwrap();
+        profile.remote_executable = Some("/srv/private workspace/remote-herdr-identity".into());
+        profile.validate().unwrap();
+        let encoded = serde_json::to_string(&profile).unwrap();
+        let decoded: SavedSshEndpoint = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(profile, decoded);
+        profile.remote_executable = None;
+        let old = serde_json::to_string(&profile).unwrap();
+        assert!(!old.contains("remote_executable"));
+        assert!(serde_json::from_str::<SavedSshEndpoint>(&old)
+            .unwrap()
+            .remote_executable
+            .is_none());
+        profile.remote_executable = Some("relative/herdr".into());
+        assert!(profile.validate().is_err());
     }
 
     #[test]

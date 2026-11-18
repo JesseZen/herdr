@@ -32,6 +32,8 @@ struct MachineListRow<'a> {
     session: &'a str,
     enabled: bool,
     selected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_executable: Option<&'a str>,
 }
 
 pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
@@ -75,6 +77,7 @@ fn list(args: &[String]) -> std::io::Result<i32> {
             session: &profile.session,
             enabled: profile.enabled,
             selected: catalog.selected_profile.as_ref() == Some(&profile.id),
+            remote_executable: profile.remote_executable.as_deref(),
         })
         .collect::<Vec<_>>();
     if json {
@@ -136,7 +139,11 @@ fn status(args: &[String]) -> std::io::Result<i32> {
             let (status, error) = if !profile.enabled {
                 ("disabled", None)
             } else {
-                match crate::remote::check_saved_ssh(&profile.target, &profile.session) {
+                match crate::remote::check_saved_ssh(
+                    &profile.target,
+                    &profile.session,
+                    profile.remote_executable.as_deref(),
+                ) {
                     Ok(()) => ("reachable", None),
                     Err(error) => {
                         let message = error.to_string();
@@ -199,7 +206,11 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
         eprintln!("SSH authentication failed; the saved machine was not changed.");
         return Ok(1);
     }
-    crate::remote::check_saved_ssh(&profile.target, &profile.session)?;
+    crate::remote::check_saved_ssh(
+        &profile.target,
+        &profile.session,
+        profile.remote_executable.as_deref(),
+    )?;
     println!(
         "Machine {} is reachable. Open Herdr clients retry within 30 seconds.",
         profile.id
@@ -212,17 +223,22 @@ struct AddArgs {
     target: String,
     label: Option<String>,
     session: Option<String>,
+    executable: Option<String>,
 }
 
 fn parse_add_args(args: &[String]) -> Result<AddArgs, String> {
-    let args = super::expand_equals_args(args, &["--label", "--remote-session"]);
+    let args = super::expand_equals_args(
+        args,
+        &["--label", "--remote-session", "--remote-executable"],
+    );
     let mut target = None;
     let mut label = None;
     let mut session = None;
+    let mut executable = None;
     let mut index = 0;
     while index < args.len() {
         let (name, value) = match args[index].as_str() {
-            "--label" | "--remote-session" => {
+            "--label" | "--remote-session" | "--remote-executable" => {
                 let Some(value) = args.get(index + 1) else {
                     return Err(format!("missing value for {}", args[index]));
                 };
@@ -239,6 +255,13 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, String> {
             }
         };
         match name {
+            "--remote-executable" if executable.is_none() => {
+                crate::remote::validate_remote_executable(&value)?;
+                executable = Some(value);
+            }
+            "--remote-executable" => {
+                return Err("--remote-executable can only be specified once".into())
+            }
             "--label" if label.is_none() => label = Some(value),
             "--remote-session" if session.is_none() => session = Some(value),
             "--remote-session" => {
@@ -258,6 +281,7 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, String> {
         target,
         label,
         session,
+        executable,
     })
 }
 
@@ -301,6 +325,7 @@ fn add(args: &[String]) -> std::io::Result<i32> {
         target,
         label,
         session,
+        executable,
     } = match parse_add_args(args) {
         Ok(args) => args,
         Err(error) => {
@@ -312,7 +337,8 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     let session =
         if session.is_none() && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
             let discovered = (|| {
-                let connection = crate::remote::SavedSshSetup::connect(&target)?;
+                let connection =
+                    crate::remote::SavedSshSetup::connect(&target, executable.as_deref())?;
                 let sessions = connection.running_sessions()?;
                 let session = select_remote_session(&sessions, &target)?;
                 setup = Some(connection);
@@ -347,7 +373,7 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     }
     let metadata = match setup
         .map(Ok)
-        .unwrap_or_else(|| crate::remote::SavedSshSetup::connect(&target))
+        .unwrap_or_else(|| crate::remote::SavedSshSetup::connect(&target, executable.as_deref()))
         .and_then(|setup| setup.prepare(&session))
     {
         Ok(metadata) => metadata,
@@ -376,6 +402,12 @@ fn add(args: &[String]) -> std::io::Result<i32> {
             return Ok(2);
         }
     };
+    catalog
+        .ssh
+        .iter_mut()
+        .find(|profile| profile.id == id)
+        .expect("new profile")
+        .remote_executable = executable;
     store_catalog(&catalog).map_err(|error| {
         std::io::Error::other(format!(
             "remote prepared, but machine was not saved: {error}"
@@ -584,6 +616,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_remote_executable_is_a_path_and_is_not_repeated() {
+        let parse = |values: &[&str]| {
+            parse_add_args(&values.iter().map(|v| v.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            parse(&[
+                "host",
+                "--remote-executable",
+                "/srv/Harbor's workspace/remote"
+            ])
+            .unwrap()
+            .executable
+            .as_deref(),
+            Some("/srv/Harbor's workspace/remote")
+        );
+        for values in [
+            vec!["host", "--remote-executable", "herdr"],
+            vec!["host", "--remote-executable", "/bin/a\nwrong"],
+            vec![
+                "host",
+                "--remote-executable",
+                "/bin/a",
+                "--remote-executable",
+                "/bin/b",
+            ],
+        ] {
+            assert!(parse(&values).is_err());
+        }
+    }
+
+    #[test]
     fn add_parser_preserves_values_across_argument_orders() {
         for (args, session) in [
             (vec!["--label", "coder", "workstation.coder"], None),
@@ -611,6 +674,7 @@ mod tests {
             assert_eq!(
                 parse_add_args(&args).unwrap(),
                 AddArgs {
+                    executable: None,
                     target: "workstation.coder".into(),
                     label: Some("coder".into()),
                     session: session.map(str::to_owned),
@@ -697,6 +761,7 @@ mod tests {
             session: "agents",
             enabled: true,
             selected: false,
+            remote_executable: None,
         })
         .unwrap();
         assert!(!encoded.contains("password"));

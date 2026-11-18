@@ -79,6 +79,7 @@ pub(super) fn api_client() -> io::Result<ApiClient> {
                     target.profile.id.as_str(),
                     &target.profile.target,
                     &target.profile.session,
+                    target.profile.remote_executable.as_deref(),
                     true,
                     true,
                 )
@@ -140,6 +141,7 @@ pub(super) fn server_status(
             target.profile.id.as_str(),
             &target.profile.target,
             &target.profile.session,
+            target.profile.remote_executable.as_deref(),
             !stale_metadata,
             false,
         )?);

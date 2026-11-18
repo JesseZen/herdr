@@ -37,7 +37,9 @@ pub(super) fn command() -> Command {
                 .arg(
                     option("remote-session", "NAME")
                         .help("Select a session explicitly (default without an interactive terminal)"),
-                ),
+                )
+                .arg(option("remote-executable", "PATH")
+                    .help("Use this exact remote POSIX executable without installation fallback")),
         )
         .subcommand(
             profile_command("rename", "Rename a saved SSH machine").arg(

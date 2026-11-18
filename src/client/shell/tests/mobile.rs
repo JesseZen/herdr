@@ -73,6 +73,7 @@ fn mobile_layout_reserves_only_client_header() {
 fn mobile_switcher_can_activate_an_online_saved_machine() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let profile = crate::client::endpoint::SavedSshEndpoint {
+        remote_executable: None,
         id: crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         label: "Build".into(),
         target: "build".into(),

@@ -93,6 +93,7 @@ fn ctrl_hover_pending_request_does_not_block_another_endpoint_with_the_same_boot
     let mouse = hover_mouse(&state, 1, 0);
     let old_id = hover_request(&state.handle_raw_events(vec![RawInputEvent::Mouse(mouse)]));
     let profile = SavedSshEndpoint {
+        remote_executable: None,
         id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         label: "Other connection".into(),
         target: "host".into(),

@@ -106,13 +106,18 @@ pub(crate) fn run_remote(remote: RemoteLaunch) -> io::Result<()> {
     )
 }
 
-pub(crate) fn check_saved_ssh(target: &str, session: &str) -> io::Result<()> {
+pub(crate) fn check_saved_ssh(
+    target: &str,
+    session: &str,
+    executable: Option<&str>,
+) -> io::Result<()> {
     super::validate_remote_target(target)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     crate::session::validate_name(session)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let mut ssh = RemoteSsh::new_noninteractive(target.to_owned());
     ssh.session_name = session.to_owned();
+    ssh.set_remote_executable(executable)?;
     let check = || {
         let remote = find_installed_remote_herdr(&ssh)?;
         match remote_server_status(&ssh, &remote, false)? {
@@ -133,6 +138,7 @@ pub(crate) fn check_saved_ssh(target: &str, session: &str) -> io::Result<()> {
             {
                 Ok(())
             }
+            _ if ssh.remote_executable.is_some() => Err(explicit_remote_unavailable(&ssh)),
             _ => Err(io::Error::other(format!(
                 "remote Herdr server is stopped or incompatible; run `{}`",
                 super::saved_ssh_bootstrap_command(target, session),
@@ -152,18 +158,19 @@ pub(crate) struct SavedSshSetup {
 }
 
 impl SavedSshSetup {
-    pub(crate) fn connect(target: &str) -> io::Result<Self> {
+    pub(crate) fn connect(target: &str, executable: Option<&str>) -> io::Result<Self> {
         super::validate_remote_target(target)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let manage = crate::config::Config::load()
             .config
             .remote
             .manage_ssh_config;
-        let ssh = RemoteSsh::new(
+        let mut ssh = RemoteSsh::new(
             target.to_owned(),
             manage,
             crate::session::DEFAULT_SESSION_NAME.to_owned(),
         );
+        ssh.set_remote_executable(executable)?;
         let remote_herdr =
             RemoteHerdr::for_platform(detect_remote_platform(&ssh)?.into_setup_platform());
         let candidates = remote_binary_candidates(&ssh, &remote_herdr)?;
@@ -815,6 +822,7 @@ fn authentication_command_with_config(
 }
 
 pub(super) struct RemoteSsh {
+    remote_executable: Option<String>,
     target: String,
     session_name: String,
     managed_config: Option<ManagedSshConfig>,
@@ -835,6 +843,7 @@ impl RemoteSsh {
         };
 
         Self {
+            remote_executable: None,
             target,
             session_name,
             managed_config,
@@ -852,6 +861,15 @@ impl RemoteSsh {
         let mut ssh = Self::new(target, manage, crate::session::DEFAULT_SESSION_NAME.into());
         ssh.noninteractive = true;
         ssh
+    }
+
+    pub(super) fn set_remote_executable(&mut self, path: Option<&str>) -> io::Result<()> {
+        if let Some(path) = path {
+            super::validate_remote_executable(path)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        }
+        self.remote_executable = path.map(str::to_owned);
+        Ok(())
     }
 
     fn target(&self) -> &str {
@@ -1507,6 +1525,18 @@ fn prepare_discovered_remote_herdr(
     live_handoff_enabled: bool,
     require_surface_interest: bool,
 ) -> io::Result<PreparedRemoteHerdr> {
+    if ssh.remote_executable.is_some() {
+        let candidate = candidates
+            .first()
+            .ok_or_else(|| io::Error::other("explicit remote executable unavailable"))?;
+        if !remote_binary_supports_endpoint_requirement(ssh, candidate, require_surface_interest)? {
+            return Err(io::Error::other("explicit remote executable is missing or incompatible; prepare that installation explicitly"));
+        }
+        return Ok(PreparedRemoteHerdr {
+            remote_herdr: candidate.clone(),
+            stop_after_install_approved: false,
+        });
+    }
     if remote_herdr.platform.is_windows() {
         return prepare_windows_remote_herdr(
             ssh,
@@ -1592,6 +1622,9 @@ pub(super) fn find_installed_remote_herdr(ssh: &RemoteSsh) -> io::Result<RemoteH
             }
         }
     }
+    if ssh.remote_executable.is_some() {
+        return Err(explicit_remote_unavailable(ssh));
+    }
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         format!(
@@ -1600,6 +1633,17 @@ pub(super) fn find_installed_remote_herdr(ssh: &RemoteSsh) -> io::Result<RemoteH
             ssh.target()
         ),
     ))
+}
+
+fn explicit_remote_unavailable(ssh: &RemoteSsh) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "explicit remote executable {:?} on {} is unavailable or incompatible; review that workspace and its installed package before reconnecting",
+            ssh.remote_executable.as_deref().expect("explicit executable"),
+            ssh.target(),
+        ),
+    )
 }
 
 fn prepare_windows_remote_herdr(
@@ -1676,6 +1720,28 @@ pub(super) fn discover_remote_api_metadata(
     session: &str,
 ) -> io::Result<crate::client::endpoint::SshMachineMetadata> {
     let platform = detect_remote_platform(ssh)?.platform;
+    if let Some(path) = &ssh.remote_executable {
+        if platform.is_windows() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "explicit remote executable requires a POSIX host",
+            ));
+        }
+        let candidate = RemoteHerdr::for_platform(platform).with_posix_path(path);
+        let probe =
+            ssh.framed_user_shell_output(&remote_api_bridge_command(&candidate, session, true))?;
+        if !probe.status.success()
+            || String::from_utf8_lossy(&probe.stdout).trim() != "herdr-api-bridge-v1"
+        {
+            return Err(command_failed(
+                "explicit remote executable API check failed",
+                &probe,
+            ));
+        }
+        return candidate
+            .machine_metadata()
+            .ok_or_else(|| io::Error::other("invalid explicit executable metadata"));
+    }
     if !platform.is_windows() {
         // Deliver the discovery script on stdin (`/bin/sh -s`). OpenSSH for
         // Windows hands the SSH command argument to the login shell wrapped in
@@ -1851,6 +1917,15 @@ fn remote_binary_candidates(
     ssh: &RemoteSsh,
     remote_herdr: &RemoteHerdr,
 ) -> io::Result<Vec<RemoteHerdr>> {
+    if let Some(path) = &ssh.remote_executable {
+        if remote_herdr.platform.is_windows() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "explicit remote executable requires a POSIX host",
+            ));
+        }
+        return Ok(vec![remote_herdr.clone().with_posix_path(path)]);
+    }
     if remote_herdr.platform.is_windows() {
         let output = ssh.framed_user_shell_output(&windows_remote_binary_candidate_command())?;
         if !output.status.success() {
@@ -3679,6 +3754,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn explicit_remote_executable_never_discovers_another_installation() {
+        let mut ssh = RemoteSsh::new("unused-host".into(), false, "agent-harbor".into());
+        let path = "/srv/Harbor's workspace/remote-herdr-fixed";
+        ssh.set_remote_executable(Some(path)).unwrap();
+        let template = RemoteHerdr::for_platform(RemotePlatform {
+            os: "linux",
+            arch: "x86_64",
+        });
+        let error = explicit_remote_unavailable(&ssh);
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains(path));
+        assert!(!error.to_string().contains("herdr --remote"));
+        let candidates = remote_binary_candidates(&ssh, &template).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].resolved_executable.as_deref(), Some(path));
+        assert!(candidates[0]
+            .executable
+            .command(&["status", "client"])
+            .starts_with(&shell_quote(path)));
+        let windows = RemoteHerdr::for_platform(RemotePlatform {
+            os: "windows",
+            arch: "x86_64",
+        });
+        assert!(remote_binary_candidates(&ssh, &windows).is_err());
+    }
+
+    #[test]
     #[ignore = "requires a private loopback OpenSSH fixture"]
     fn shared_transport_loopback_fixture() {
         let config = std::env::var_os("HERDR_SSH_FIXTURE_CONFIG").expect("fixture SSH config");
@@ -3688,6 +3790,7 @@ mod tests {
         let config_path = directory.join("config");
         fs::copy(config, &config_path).unwrap();
         let ssh = RemoteSsh {
+            remote_executable: None,
             target: "fixture".into(),
             session_name: "fixture".into(),
             managed_config: Some(ManagedSshConfig {
@@ -4310,6 +4413,7 @@ mod tests {
         let config_path = managed_config.options.config_path.clone();
         let control_path = managed_config.options.control_path.clone().unwrap();
         let ssh = RemoteSsh {
+            remote_executable: None,
             target: "example".to_string(),
             session_name: crate::session::DEFAULT_SESSION_NAME.into(),
             managed_config: Some(managed_config),
@@ -4382,6 +4486,7 @@ mod tests {
         );
 
         let ssh = RemoteSsh {
+            remote_executable: None,
             target: "example".to_string(),
             session_name: crate::session::DEFAULT_SESSION_NAME.into(),
             managed_config: Some(managed_config),
@@ -4462,6 +4567,7 @@ mod tests {
         )
         .expect("write isolated probe config");
         let ssh = RemoteSsh {
+            remote_executable: None,
             target: "herdr-probe.invalid".into(),
             session_name: "probe-options".into(),
             managed_config: Some(managed_config),
@@ -4603,6 +4709,7 @@ mod tests {
     #[test]
     fn remote_ssh_commands_compress_without_managed_config() {
         let ssh = RemoteSsh {
+            remote_executable: None,
             target: "example".to_string(),
             session_name: crate::session::DEFAULT_SESSION_NAME.into(),
             managed_config: None,

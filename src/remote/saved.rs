@@ -21,9 +21,11 @@ pub(crate) fn connect_saved_ssh(
     profile_id: &str,
     target: &str,
     session: &str,
+    executable: Option<&str>,
     cancelled: Arc<AtomicBool>,
 ) -> io::Result<SavedSshStream> {
     let mut ssh = validated_saved_ssh(profile_id, target, session)?;
+    ssh.set_remote_executable(executable)?;
     ssh.cancelled = Arc::clone(&cancelled);
     ssh.prepare_shared_transport()?;
     let remote_herdr = find_installed_remote_herdr(&ssh)?;
@@ -70,14 +72,19 @@ impl SavedSshApiBridge {
         profile_id: &str,
         target: &str,
         session: &str,
+        executable: Option<&str>,
         use_cached_metadata: bool,
         allow_retry: bool,
     ) -> io::Result<Self> {
-        let ssh = validated_saved_ssh(profile_id, target, session)?;
+        let mut ssh = validated_saved_ssh(profile_id, target, session)?;
+        ssh.set_remote_executable(executable)?;
         let mut can_retry = allow_retry;
         let metadata_cache =
             crate::client::endpoint::SshMetadataCache::new(profile_id, target, session)?;
-        let cached = use_cached_metadata.then(|| metadata_cache.load()).flatten();
+        let cached = use_cached_metadata
+            .then(|| metadata_cache.load())
+            .flatten()
+            .filter(|metadata| executable.is_none_or(|path| metadata.executable == path));
         let used_cached_metadata = cached.is_some();
         let metadata = match cached {
             Some(metadata) => metadata,

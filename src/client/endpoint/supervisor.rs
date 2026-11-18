@@ -478,6 +478,7 @@ fn connect_once(
                 profile.id.as_str(),
                 &profile.target,
                 &profile.session,
+                profile.remote_executable.as_deref(),
                 Arc::clone(&cancelled),
             )?;
             (connected.stream, Box::new(connected.bridge))
@@ -822,6 +823,7 @@ mod tests {
 
     fn profile() -> super::super::SavedSshEndpoint {
         super::super::SavedSshEndpoint {
+            remote_executable: None,
             id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
             label: "Build".into(),
             target: "build".into(),

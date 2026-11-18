@@ -554,6 +554,7 @@ async fn two_headless_servers_drive_atomic_endpoint_handoff() {
     let remote_snapshot = client_shell_snapshot(&target_control);
 
     let profile = SavedSshEndpoint {
+        remote_executable: None,
         id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         label: "Remote".into(),
         target: "dev@example.com".into(),
