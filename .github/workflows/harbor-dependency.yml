@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((inputs.intel_only || (github.repository == 'JesseZen/herdr' && github.ref == 'refs/heads/harbor-candidate')) && '[{"os":"macos-15-intel","target":"darwin-amd64"}]' || '[{"os":"macos-15-intel","target":"darwin-amd64"},{"os":"macos-15","target":"darwin-arm64"},{"os":"ubuntu-24.04","target":"linux-amd64"},{"os":"ubuntu-24.04-arm","target":"linux-arm64"}]') }}
+        include: ${{ fromJSON((inputs.intel_only || (github.repository == 'JesseZen/herdr' && github.ref == 'refs/heads/harbor-candidate')) && '[{"os":"macos-15-intel","target":"darwin-amd64"}]' || '[{"os":"macos-15-intel","target":"darwin-amd64"},{"os":"macos-15","target":"darwin-arm64"},{"os":"ubuntu-22.04","target":"linux-amd64"},{"os":"ubuntu-22.04-arm","target":"linux-arm64"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -63,7 +63,7 @@ jobs:
             cargo build --release --locked -vv
             cp target/release/herdr "$asset"
           else
-            CGO_ENABLED=0 go build -tags nogui -trimpath -ldflags '-s -w -X main.version=0.1.3528-harbor-dev' -o "$asset" .
+            CGO_ENABLED=0 go build -tags nogui -trimpath -ldflags '-s -w -X main.version=0.1.4786-harbor-dev' -o "$asset" .
           fi
           HOME="$RUNNER_TEMP/smoke-home" XDG_CONFIG_HOME="$RUNNER_TEMP/smoke-home/config" "$asset" --version
           file "$asset"
