@@ -20,7 +20,7 @@ permissions:
   contents: read
 concurrency:
   group: herdr-${{ inputs.tag }}
-  cancel-in-progress: false
+  queue: max
 jobs:
   plan:
     runs-on: ubuntu-24.04
