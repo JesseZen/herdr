@@ -1,0 +1,124 @@
+# Install this file as .github/workflows/harbor-herdr-build.yml on JesseZen/herdr master.
+name: Build Herdr for Agent Harbor
+on:
+  workflow_dispatch:
+    inputs:
+      harbor_commit:
+        description: Exact Agent Harbor commit on main that supplies the Herdr build inputs
+        required: true
+        type: string
+      group:
+        description: Platform group to build
+        required: true
+        type: choice
+        options: [standard, intel]
+      tag:
+        description: Herdr release tag computed from the requested build inputs
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: herdr-${{ inputs.tag }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.inputs.outputs.tag }}
+      matrix: ${{ steps.inputs.outputs.matrix }}
+      rust: ${{ steps.inputs.outputs.rust }}
+      zig: ${{ steps.inputs.outputs.zig }}
+      exists: ${{ steps.inputs.outputs.exists }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: JesseZen/agent-harbor
+          ref: ${{ inputs.harbor_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the requested source and build inputs
+        id: inputs
+        env:
+          HARBOR_COMMIT: ${{ inputs.harbor_commit }}
+          GROUP: ${{ inputs.group }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$HARBOR_COMMIT"
+          git merge-base --is-ancestor "$HARBOR_COMMIT" refs/remotes/origin/main
+          python3 distribution/herdr-release.py plan "$GROUP" "$GITHUB_OUTPUT"
+          test "$(sed -n 's/^tag=//p' "$GITHUB_OUTPUT")" = "$REQUESTED_TAG"
+          draft=$(gh release view "$REQUESTED_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = false ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Herdr $REQUESTED_TAG is already published"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+  build:
+    needs: plan
+    if: needs.plan.outputs.exists == 'false'
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: JesseZen/agent-harbor
+          ref: ${{ inputs.harbor_commit }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
+        with:
+          toolchain: ${{ needs.plan.outputs.rust }}
+      - uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943
+        with:
+          version: ${{ needs.plan.outputs.zig }}
+      - name: Build the pinned Herdr and test its version
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          zig version
+          python3 distribution/herdr-release.py build "$TARGET" "$RUNNER_TEMP/herdr-build" "$RUNNER_TEMP/assets"
+          mkdir -p "$RUNNER_TEMP/smoke-home"
+          HOME="$RUNNER_TEMP/smoke-home" XDG_CONFIG_HOME="$RUNNER_TEMP/smoke-home/config" "$RUNNER_TEMP/assets/herdr-$TARGET" --version
+          file "$RUNNER_TEMP/assets/herdr-$TARGET"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: herdr-${{ matrix.target }}
+          path: ${{ runner.temp }}/assets/*
+          if-no-files-found: error
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: herdr-*
+          path: dist
+          merge-multiple: true
+      - name: Publish verified build outputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          HARBOR_COMMIT: ${{ inputs.harbor_commit }}
+        shell: bash
+        run: |
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = false ]; then
+            echo "Herdr $TAG is already published"
+            exit 0
+          fi
+          if [ -z "$draft" ]; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --draft --prerelease --title "Agent Harbor Herdr build $TAG" \
+              --notes "Herdr built with the inputs from Agent Harbor commit $HARBOR_COMMIT."
+          fi
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
